@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Eugeniu Ghelbur and contributors
+# SPDX-License-Identifier: MIT
+# Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
+# Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
 """Preview or run one canonical scheduled playbook. Never install a timer."""
 from __future__ import annotations
 
@@ -42,6 +46,23 @@ def playbook(job: str) -> str:
 
 def instructions(job: str, vault: Path, host: str) -> str:
     text = playbook(job)
+    if job in ("nightly", "health-check"):
+        scope = ("Check notes changed today and yesterday and follow their direct links "
+                 "to older sources and affected summaries." if job == "nightly" else
+                 "Review the full vault, including unchanged notes. Only write the health report.")
+        text += (
+            "\nSemantic audit in addition to structural checks. " + scope
+            + " Include Tasks, Projects, Knowledge, decisions, boards and dated logs using "
+            "the vault folder map. Compare within each note and across notes in the same scope. "
+            "Check Current State, For future agent, Requirements, Delivered and History. "
+            "Distinguish dated history from stale current claims. Check completed work still "
+            "described as pending, reversed user decisions and duplicate claims. Compare "
+            "effective dates and authority, never mtime alone. Cite exact quotes, paths and "
+            "line numbers for both sides. Flag uncertain evidence for human review. "
+            "Record coverage and skipped areas in the report or nightly log. Never claim "
+            "complete coverage after a partial scan. Never rewrite source claims or merge "
+            "duplicates. Do not treat a dated transition alone as a conflict."
+        )
     if job == "health-check":
         # Compute this locally. A restricted agent cannot launch a shell.
         audit = subprocess.run(
