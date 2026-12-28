@@ -3,15 +3,15 @@
 # SPDX-License-Identifier: MIT
 # Author: Eugeniu Ghelbur (AI Automation Engineer working on agent memory), https://github.com/eugeniughelbur/obsidian-second-brain
 # Questions or consulting: e.ghelbur@gmail.com | https://www.linkedin.com/in/eugeniu-ghelbur/ | More: https://theaioperator.io | https://x.com/eugeniu_ghelbur
-"""Idle save: save a quiet Claude Code chat to the vault without being asked.
+"""Idle save: save a quiet Claude Code, Codex or Gemini CLI chat to the vault without being asked.
 
 The vault only learns what a session did when someone runs /obsidian-save.
 Forget to, and every other session starts blind to that work. This hook closes
-the gap. It runs on two Claude Code events:
+the gap. Use --agent codex or --agent gemini for other hosts (AfterAgent replaces Stop on Gemini):
 
   Stop        after each reply. Arms a timer. If the chat is still quiet when
               the timer ends (OBSIDIAN_IDLE_SAVE_SECONDS, default 300), one
-              headless Claude saves the new part of the chat to the vault.
+              headless run of the same CLI saves the new part of the chat to the vault.
   SessionEnd  when a chat closes or is cleared. Saves at once.
 
 Two modes, one file:
@@ -36,8 +36,8 @@ as obsidian-bg-agent.sh, because a chat can quote a web page.
 
 Guard rails:
   - Opt-in. Nothing happens unless OBSIDIAN_IDLE_SAVE_ENABLED=1 is in the
-    environment (the env section of ~/.claude/settings.json).
-  - The save runs Claude, which would fire Stop again. The child runs with
+    host environment. Every runner marks its child with OBSIDIAN_IDLE_SAVE_CHILD=1.
+  - Claude Code would fire Stop again. Its child runs with
     every hook off (--settings disableAllHooks), carries
     OBSIDIAN_IDLE_SAVE_CHILD=1 and keeps no transcript. Any headless run
     (CLAUDE_CODE_ENTRYPOINT=sdk-*) is skipped too, so a save never saves itself
@@ -100,6 +100,7 @@ from pathlib import Path
 HOOK_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = HOOK_DIR.parent
 sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+import idle_save_agents as agents  # noqa: E402
 import osb_env  # noqa: E402
 
 ENABLE_KEY = "OBSIDIAN_IDLE_SAVE_ENABLED"
@@ -296,14 +297,14 @@ def notes_summary(labels: list[str], shown: int = 4) -> str:
 
 # ── hook mode ────────────────────────────────────────────────────────────────
 
-def skip_reason() -> str | None:
+def skip_reason(host: str = "claude") -> str | None:
     if os.environ.get(CHILD_KEY):
         return "child"
     if os.environ.get(ENABLE_KEY, "").strip() != "1":
         return "disabled"
     # Headless runs (`claude -p`, Agent SDK scripts) are other tools at work,
     # including the PostCompact background agent. Saving them would save a save.
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
+    if host == "claude" and os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk-"):
         return "headless"
     return None
 
@@ -324,11 +325,16 @@ def _spawn_detached(args: list[str]) -> None:
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *args], **kwargs)
 
 
-def hook(payload: dict) -> None:
-    if skip_reason():
+def state_key(host: str, session: str) -> str:
+    # Dots cannot appear in a raw session ID. Preserve existing Claude offsets.
+    return session if host == "claude" else f"{host}.{session}"
+
+
+def hook(payload: dict, host: str = "claude") -> None:
+    if skip_reason(host):
         return
     event = payload.get("hook_event_name", "")
-    if event not in ("Stop", "SessionEnd"):
+    if event not in (agents.REPLY[host], "SessionEnd"):
         return
     vault = osb_env.vault_path()
     if not vault or not Path(vault).is_dir():
@@ -338,11 +344,12 @@ def hook(payload: dict) -> None:
     if not SESSION_ID.fullmatch(session) or not transcript.is_file():
         return
     token = uuid.uuid4().hex
-    _write(state_dir() / f"{session}.token", token)
-    delay = _int("OBSIDIAN_IDLE_SAVE_SECONDS", 300) if event == "Stop" else 0
+    _write(state_dir() / f"{state_key(host, session)}.token", token)
+    delay = _int("OBSIDIAN_IDLE_SAVE_SECONDS", 300) if event != "SessionEnd" else 0
     _spawn_detached(["--fire", "--session", session, "--token", token,
                      "--transcript", str(transcript), "--vault", vault,
-                     "--delay", str(delay)])
+                     "--delay", str(delay), "--agent", host,
+                     "--cwd=" + str(payload.get("cwd") or "")])
 
 
 # ── fire mode ────────────────────────────────────────────────────────────────
@@ -525,12 +532,17 @@ def cut_middle(text: str, limit: int) -> tuple[str, int]:
             + text[-tail:]), cut
 
 
-def build_prompt(vault: Path, session_id: str, cwd: str, turns: int, text: str) -> str:
+def build_prompt(vault: Path, session_id: str, cwd: str, turns: int, text: str,
+                 host: str = "claude") -> str:
     now = datetime.now().astimezone()
     today = now.strftime("%Y-%m-%d")
     clock = f"{now:%H:%M} {now.tzname() or 'local time'}"
     rules = (SKILL_ROOT / "references" / "ai-first-rules.md").as_posix()
-    return f"""You are an autonomous Obsidian vault agent. A Claude Code session went quiet
+    tools = "Use filesystem tools only (Read, Write, Edit, Glob, Grep). Nothing else is available."
+    if host != "claude":
+        rules = "the appended AI-first rules"
+        tools = "Only read, search and edit files under the vault root. Do not use the network or MCP."
+    return f"""You are an autonomous Obsidian vault agent. A {agents.LABEL[host]} session went quiet
 or ended. Save everything worth keeping from the new part of that conversation
 to the vault, the way /obsidian-save does. Run silently.
 
@@ -581,7 +593,7 @@ INSTRUCTIONS:
    from the Daily Note template if it does not exist, and link everything you touched.
 
 CONSTRAINTS:
-- Use filesystem tools only (Read, Write, Edit, Glob, Grep). Nothing else is available.
+- {tools}
 - Run completely silently. No questions.
 - If the excerpt holds nothing vault-worthy (small talk, a quick lookup, a
   question with no outcome), exit without making any changes.
@@ -748,13 +760,35 @@ def _short_update(turns: list[dict], continuing: bool, *, closing: bool = False)
     return False
 
 
-def fire(args: argparse.Namespace) -> None:
+def run_host(host: str, prompt: str, vault: Path, timeout: int) -> int | str:
+    # These hosts cannot enforce Claude's per-note deny rules. Fail closed.
+    if osb_env.env_value("OBSIDIAN_IDLE_SAVE_PROTECT_TAGS"):
+        return "unsupported_protected_tags"
+    binary = shutil.which(host)
+    if not binary:
+        return "no_" + host
+    try:
+        # Some clients cannot read the skill directory outside the vault.
+        rules = (SKILL_ROOT / "references" / "ai-first-rules.md").read_text(encoding="utf-8")
+        prompt += "\nAI-FIRST RULES:\n" + rules
+        result = subprocess.run(agents.command(host, binary), input=prompt,
+                                encoding="utf-8", cwd=vault, timeout=timeout,
+                                env={**os.environ, CHILD_KEY: "1"},
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except (OSError, UnicodeError):
+        return "save_io_error"
+
+
+def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
     vault = Path(args.vault)
     state = state_dir()
-    session = args.session
-    if not SESSION_ID.fullmatch(session):
+    if host not in agents.REPLY or not SESSION_ID.fullmatch(args.session):
         return
-    short = session[:8]
+    session = state_key(host, args.session)
+    short = state_key(host, args.session[:8])
     token_file = state / f"{session}.token"
     transcript = Path(args.transcript)
 
@@ -783,6 +817,8 @@ def fire(args: argparse.Namespace) -> None:
         except ValueError:
             saved = 0
         lines, end, start = new_lines(transcript, saved)
+        if host != "claude":
+            lines = agents.spoken_lines(host, lines, cwd)
         tail = after_last_manual_save(lines)
         # Use the effective offset. A rewritten transcript starts a new chat.
         continuing = start > 0 or len(tail) < len(lines)
@@ -803,11 +839,14 @@ def fire(args: argparse.Namespace) -> None:
         # Claim the turns before the run, so a save queued behind this one
         # never sends them again.
         _write(offset_file, str(end))
-        prompt = build_prompt(vault, session, info.get("cwd", ""), len(info["turns"]), text)
+        prompt = build_prompt(vault, session, info.get("cwd", ""), len(info["turns"]), text, host)
         started = time.time()
         log_run(vault, "starting", session=short, chars=len(text), turns=len(info["turns"]),
                 cut_chars=cut, redactions=redactions, trigger="end" if not args.delay else "idle")
-        result = run_claude(prompt, vault, state / "run.log", timeout)
+        if host == "claude":
+            result = run_claude(prompt, vault, state / "run.log", timeout)
+        else:
+            result = run_host(host, prompt, vault, timeout)
         if result != 0 and _read(offset_file) == str(end):
             _write(offset_file, str(start))  # give the turns back for the next save
         took = int(time.time() - started)
@@ -825,16 +864,30 @@ def fire(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if not argv:
+    if "--fire" not in argv:
+        parser = argparse.ArgumentParser(description="Idle Save hook")
+        parser.add_argument("--agent", choices=agents.REPLY, default="claude")
+        parser.add_argument("--print-hooks", action="store_true")
+        options = parser.parse_args(argv)
+        if options.print_hooks:
+            if options.agent == "claude":
+                parser.error("Claude hooks ship with the plugin")
+            config = agents.hooks_config(options.agent, Path(__file__).absolute())
+            print(json.dumps(config, indent=2))
+            return 0
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             if isinstance(payload, dict):
-                hook(payload)
+                hook(payload, options.agent)
         except Exception:  # a hook must never break the session it runs in
             pass
+        if options.agent == "gemini":
+            print("{}")
         return 0
     ap = argparse.ArgumentParser(description="idle save worker (internal)")
     ap.add_argument("--fire", action="store_true", required=True)
+    ap.add_argument("--agent", choices=agents.REPLY, default="claude")
+    ap.add_argument("--cwd", default="")
     ap.add_argument("--session", required=True)
     ap.add_argument("--token", required=True)
     ap.add_argument("--transcript", required=True)
@@ -842,7 +895,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delay", type=int, default=0)
     args = ap.parse_args(argv)
     try:
-        fire(args)
+        fire(args, args.agent, args.cwd)
     except Exception:
         try:
             log_run(Path(args.vault), "error", session=args.session[:8])

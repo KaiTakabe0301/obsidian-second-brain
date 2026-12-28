@@ -300,6 +300,14 @@ def test_check_notes_ships_validator_without_claude_hook_registrations(built, pl
                 )
 
 
+@pytest.mark.parametrize("location", ["agent-skills/skills/obsidian-core", "gemini-cli/.gemini"])
+def test_idle_save_assets(built, location):
+    core = built / location
+    for rel in ("hooks/obsidian_idle_save.py", "scripts/idle_save_agents.py",
+                "scripts/session_archive.py", "scripts/osb_env.py", "references/ai-first-rules.md"):
+        assert (core / rel).is_file(), f"{location} is missing {rel}"
+
+
 def test_agent_skills_core_ships_what_codex_hook_setup_wires(built):
     """scripts/setup_codex_hooks.py defaults to the hooks/ folder beside its own
     scripts/ folder, so the installed obsidian-core must carry both hooks and

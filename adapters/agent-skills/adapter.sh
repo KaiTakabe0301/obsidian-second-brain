@@ -157,6 +157,7 @@ _ask_emit_core() {
     copy_vault_ops "$src" "$dst"      # see adapters/lib.sh (#332)
     copy_validate_hook "$src" "$dst"  # see adapters/lib.sh (#421)
     copy_codex_hooks "$src" "$dst"    # see adapters/lib.sh
+    cp "$src/hooks/obsidian_idle_save.py" "$dst/hooks/"
   fi
   [[ -f "$src/pyproject.toml" ]] && cp "$src/pyproject.toml" "$dst/pyproject.toml"
 
@@ -292,9 +293,18 @@ cp -R dist/agent-skills/skills/. /path/to/your/vault/.agents/skills/
 - **Anything else on the Agent Skills standard** - any harness that reads
   \`.agents/skills/<name>/SKILL.md\` picks this build up with zero changes.
 
+## Optional Idle Save
+
+Run
+\`python3 ~/.agents/skills/obsidian-core/hooks/obsidian_idle_save.py --agent codex --print-hooks\`
+(or use \`--agent gemini\`). Merge the fragment into the matching CLI's hook
+settings. Set OBSIDIAN_IDLE_SAVE_ENABLED=1 and OBSIDIAN_VAULT_PATH in that
+host's environment. This sends new conversation text to that CLI's configured
+model and lets it update vault notes in the background.
+
 ## What is NOT covered
 
-Agent Skills cover the commands only. The MCP vault server, Claude Code hooks,
+Agent Skills do not auto-register hooks. The MCP vault server, Claude Code hooks,
 and the scheduled maintenance agents remain Claude Code / Hermes extras. The
 skills are made self-sufficient (vault-root resolution + the embedded write
 spec) to compensate. For the optional always-on vault-routing rule, see

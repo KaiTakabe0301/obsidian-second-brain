@@ -4,6 +4,9 @@
   </a>
 </p>
 
+> **フォークの追加機能** - [Codex と Gemini CLI の Idle Save](IDLE-SAVE.ja.md)。
+> 作業した CLI で自動保存します。Claude Code 用プラグインは従来どおり利用できます。
+
 <h1 align="center">obsidian-second-brain: AI second brain for Obsidian - persistent memory for Claude Code, Codex, Cursor and Grok Bot</h1>
 
 <p align="center">

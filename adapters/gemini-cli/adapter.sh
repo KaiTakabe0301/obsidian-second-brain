@@ -22,6 +22,7 @@ adapter_build() {
   _gemini_translate_commands "$src/commands" "$dst/.${GEMINI_DIR}/commands"
   _gemini_copy_references "$src/references" "$dst/.${GEMINI_DIR}/references"
   _gemini_copy_scripts "$src/scripts" "$dst/.${GEMINI_DIR}/scripts"
+  cp "$src/hooks/obsidian_idle_save.py" "$dst/.${GEMINI_DIR}/hooks/"
   _gemini_emit_install_hint "$dst"
 }
 
