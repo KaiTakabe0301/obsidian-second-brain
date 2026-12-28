@@ -12,6 +12,7 @@ import sys
 import time
 from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 import osb_env
@@ -41,7 +42,7 @@ def terms(text: str) -> set[str]:
     return words
 
 
-def candidates(root: Path, deadline: float):
+def candidates(root: Path, deadline: float, *, only=None):
     for name in FOLDERS:
         folder = root / name
         if not folder.is_dir() or folder.resolve() != folder:
@@ -58,6 +59,8 @@ def candidates(root: Path, deadline: float):
                 if file.startswith((".", "_")) or not file.endswith(".md"):
                     continue
                 path = Path(base) / file
+                if only is not None and path not in only:
+                    continue
                 try:
                     if path.is_symlink() or not path.is_file() or path.stat().st_size > 131072:
                         continue
@@ -77,7 +80,7 @@ RETIRED = re.compile(r"(?i)\b(?:superseded|obsolete|retired|replaced by)\b|廃�
 
 
 # Section precedence in an active note, from historical evidence to explicit ADR.
-HISTORICAL, PLAN, BODY, SYNOPSIS, OUTCOME, STATE, DECISION = range(-1, 6)
+HISTORICAL, PLAN, RATIONALE, BODY, SYNOPSIS, OUTCOME, STATE, DECISION = range(-1, 7)
 PAST_QUERY = re.compile(
     r"(?i)\b(?:history|historical|previously|changelog)\b|変更履歴|過去の(?:決定|経緯|状態)|以前の状態|変遷|当時の"
 )
@@ -106,6 +109,8 @@ def passages(body: str, decision: object):
             rank = sections[-1][1] if sections else BODY
             if rank == HISTORICAL or HISTORY.match(title):
                 rank = HISTORICAL
+            elif re.fullmatch(r"(?i)rationale|reasons?|justification|(?:選定|採用|決定)?理由|根拠", title):
+                rank = RATIONALE
             elif CURRENT.match(title):
                 rank = STATE
             elif RESULT.match(title):
@@ -255,6 +260,67 @@ def select_passage(lines, wanted, history) -> list[str]:
             for line in pool if len(terms(line) & wanted) == hits]
 
 
+WHY = re.compile(r"(?i)なぜ|どうして|理由|根拠|経緯|\b(?:why|reasons?|rationale|justification)\b")
+REASON = re.compile(r"(?i)理由|根拠|ため[。です]|必要|コスト|\b(?:because|reasons?|rationale|due to)\b")
+
+
+def with_reasons(selected, lines, wanted):
+    """Supplement an active decision, without letting evidence replace the decision."""
+    reasons = []
+    # Prefer explicit rationale over a synopsis that merely mentions a reason.
+    priority = {RATIONALE: 0, BODY: 1, SYNOPSIS: 2}
+    for rank, text in sorted(lines, key=lambda item: priority.get(item[0], 3)):
+        if text == selected or not in_scope([text], wanted):
+            continue
+        if rank not in priority or (rank != RATIONALE and not REASON.search(text)):
+            continue
+        if PENDING.search(text) or re.search(r"(?i)以前|かつて|旧版|旧案|旧方針|旧理由|\b(?:formerly|previously)\b", text):
+            continue
+        if text not in selected and text not in reasons:
+            reasons.append(text)
+            if len(reasons) == 2:
+                break
+    if not reasons:
+        return selected[:135]
+    # Keep the decision and both the original and incremental rationale in budget.
+    return " / ".join([selected[:100], *(s[:115] for s in reasons)])
+
+
+# Only compare assertions of a single scalar. Require the full subject, scope
+# and unit to agree. Never infer an effective date from a file timestamp.
+SCALAR = re.compile(
+    r"(?i)^(?P<subject>[^。!?\n]{2,100}?)(?:は|[:：=]|\s+is\s+)\s*"
+    r"(?P<number>\d{1,12}(?:\.\d{1,6})?)\s*(?P<unit>分|秒|件|台|人|回|%|ms|seconds?|minutes?)?"
+    r"(?:です|とする|に決定)?(?:[。!]|[.](?!\d)|$)"
+)
+
+
+def numeric_conflicts(snippets, resolved):
+    groups = defaultdict(list)
+    for path, choices in snippets.items():
+        if link_key(path) in resolved or link_key(Path(path).stem) in resolved:
+            continue
+        for line in choices:
+            for part in re.split(r"(?<=。)|(?<=\.)\s+", line):
+                claim = SCALAR.match(STAMP.sub("", part.strip()).lstrip("-* "))
+                if not claim:
+                    continue
+                topic = " ".join(claim["subject"].casefold().split())
+                if len(terms(topic)) < 2:
+                    continue
+                key = (topic, (claim["unit"] or "").casefold())
+                groups[key].append((path, line, Decimal(claim["number"])))
+    excluded = set()
+    for group in groups.values():
+        if len({value for _, _, value in group}) < 2:
+            continue
+        current = set(latest([line for _, line, _ in group], same_note=False))
+        if len({value for _, line, value in group if line in current}) != 1:
+            current.clear()
+        excluded.update(path for path, line, _ in group if line not in current)
+    return excluded
+
+
 def link_key(target: str) -> str:
     return vault_ops._nfc(target.strip()).lower().removesuffix(".md")
 
@@ -277,6 +343,11 @@ def context_for(payload: dict, host: str) -> str:
         return ""
 
     history = not startup and bool(PAST_QUERY.search(query))
+    why = not (startup or history) and WHY.search(query)
+    decisions = set()
+    named = set()
+    rationale = {}
+    resolved = set()
     matches = {}
     replaced = set()
     disputed = set()
@@ -291,7 +362,9 @@ def context_for(payload: dict, host: str) -> str:
         status = vault_ops._fm_norm(str(fields.get("status", "")).split(" #")[0])
         kind = vault_ops._fm_norm(str(fields.get("type", "")).split(" #")[0])
         if kind == "conflict":
-            if status != "resolved":
+            if status == "resolved":
+                resolved.update(link_key(link) for link in vault_ops._wikilinks(str(fields.get("sources", ""))))
+            else:
                 for link in vault_ops._wikilinks(str(fields.get("sources", ""))):
                     disputed.add(link_key(link))
                     disputed_stems.add(link_key(link).rsplit("/", 1)[-1])
@@ -300,6 +373,9 @@ def context_for(payload: dict, host: str) -> str:
             continue
         title = Path(path).stem
         title_hits = terms(title) & wanted
+        if why:
+            named.update(title_hits - {"reason", "reasons", "rationale", "理由", "根拠", "選定理由",
+                                       "decision", "store", "選定", "保存先"})
         if startup and not title_hits:
             continue
         decision = fields.get("decision") if kind == "adr" else None
@@ -311,11 +387,15 @@ def context_for(payload: dict, host: str) -> str:
             if not any(len(terms(line) & wanted) >= min(2, len(wanted)) for _, line in lines):
                 continue
             higher = max(rank for rank, _ in lines)
-            lines = [(rank, line) for rank, line in lines if terms(line) & wanted]
-            if higher >= OUTCOME and not any(rank == higher for rank, _ in lines):
+            hits = [(rank, line) for rank, line in lines if terms(line) & wanted]
+            if higher >= OUTCOME and not any(rank == higher for rank, _ in hits):
                 continue
+            if not (why and kind == "adr"):
+                lines = hits
         if lines:
             matches[path] = lines
+            if why and kind == "adr":
+                decisions.add(path)
 
     # Apply exclusions after scanning both directions, independent of file order.
     def blocked(target):
@@ -326,6 +406,9 @@ def context_for(payload: dict, host: str) -> str:
 
     snippets = {}
     for path, lines in matches.items():
+        if named and not (terms(Path(path).stem) & named
+                          or any(terms(text) & named for _, text in lines)):
+            continue
         if blocked(path):
             continue
         # Unsafe evidence must not demote a current answer to an older plan.
@@ -337,9 +420,13 @@ def context_for(payload: dict, host: str) -> str:
         choices = select_passage(eligible, wanted, history)
         if choices:
             snippets[path] = choices
+            if path in decisions:
+                rationale[path] = eligible
 
     # A partial scan may have missed the superseding note. Abstain in that case.
     approved = set(snippets) if history else consistent(snippets)
+    if not history:
+        approved -= numeric_conflicts(snippets, resolved)
     if not approved or time.monotonic() >= deadline:
         return ""
     results = vault_ops.search(query, limit=4, semantic=False, allowed_paths=approved)
@@ -353,7 +440,9 @@ def context_for(payload: dict, host: str) -> str:
         path = result["path"]
         choices = snippets[path]
         selected = next((s for s in choices if s in result["snippet"]), choices[0])
-        line = f"- {path[:120]}: {selected[:135]}"
+        excerpt = (with_reasons(selected, rationale[path], wanted)
+                   if path in rationale else selected[:135])
+        line = f"- {path[:120]}: {excerpt}"
         if len(brief) + len(line) + 1 <= LIMIT:
             brief += "\n" + line
     return brief

@@ -127,11 +127,14 @@ def run(job: str, host: str, vault: Path) -> int:
     if not idle._acquire(lock, timeout + 300, 0):
         raise SystemExit("Vault writer busy")
     try:
+        before = idle.evidence_snapshot(vault) if job == "nightly" else None
         result = subprocess.run(
             cmd, input=instructions(job, vault, host), encoding="utf-8", timeout=timeout, cwd=vault,
             env={**os.environ, idle.CHILD_KEY: "1", "OBSIDIAN_VAULT_PATH": str(vault)},
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
+        if job == "nightly" and result.returncode == 0:
+            idle.complete_evidence(vault, before)
         return result.returncode
     finally:
         lock.unlink(missing_ok=True)
