@@ -6,11 +6,14 @@
 
 | 作業した CLI | 返信後のイベント | 保存用の別プロセス |
 | --- | --- | --- |
-| Claude Code | Stop | 従来の Claude Code プラグインが起動する `claude -p` |
+| Claude Code | Stop | `claude -p` |
 | Codex CLI | Stop | `codex exec` (ephemeral, workspace-write) |
 | Gemini CLI | AfterAgent | `gemini -p` (sandbox, auto_edit) |
 
-返信後に標準で 300 秒間更新がないと保存します。SessionEnd を受け取ると待ち時間を省きます。
+返信後に標準で 300 秒間更新がないと保存を判定します。SessionEnd を受け取ると待ち時間を省きます。
+初回は原則 1,500 文字以上です。「SQLite に決定。」のような短い決定も対象です。
+圧縮前の PreCompact（Gemini は PreCompress）では文字数の下限を外し、未保存の発話を処理します。
+圧縮後に回答だけが届いた場合も次の保存で拾います。
 強制終了やログがないセッションでは保存できない場合があります。
 各 CLI でログイン済みのアカウントまたは設定済みの接続先を使います。
 保存もモデルの利用量に加算されます。別の CLI への切り替えは行いません。
@@ -23,6 +26,17 @@
 利用が許可されたアカウント、作業内容、信頼できる Vault でのみ有効にしてください。
 CLI 側の設定や有効なツールにも注意してください。
 タグ単位の書き込み保護を指定している場合は、同じ保護を提供できない Codex と Gemini の保存を停止します。
+
+## 関連ノートの自動参照
+
+`OBSIDIAN_RECALL_ENABLED=1` を指定すると SessionStart で作業フォルダ名と題名が一致するノートを、
+UserPromptSubmit（Gemini は BeforeAgent）で質問に関連するノートを探します。
+検索はローカルで行い、一致した場合だけ最大 4 件、計 900 文字の抜粋を利用中のモデルに渡します。
+全プロジェクトが対象です。Projects、Dev Logs、Knowledge、Learning、Ideas、Tools、Tasks と
+wiki 配下の projects、logs、concepts が対象です。raw、個人の財務・健康フォルダ、
+リンク先、private タグや秘密情報のパターンを検出したノートは除外します。
+機密情報の完全な検出は保証できません。指定した保護タグがある場合は自動参照を停止します。
+保存と参照はそれぞれ 0 を指定して独立に停止できます。
 
 ## macOS での初期設定
 
@@ -53,25 +67,38 @@ CLI 側の設定や有効なツールにも注意してください。
    ```bash
    export OBSIDIAN_VAULT_PATH="$HOME/Vaults/obsidian-vault"
    export OBSIDIAN_IDLE_SAVE_ENABLED=1
+   export OBSIDIAN_RECALL_ENABLED=1
    ```
 
-   CLI を起動し直します。Codex では `/hooks` で 2 件のコマンドとパスを確認して信頼します。
+   CLI を起動し直します。Codex では `/hooks` で 5 件のコマンドとパスを確認して信頼します。
    Gemini では `/hooks panel` で登録と有効状態を確認します。起動元ごとに登録し、他の CLI の設定は変更しません。
-5. 機密情報を含まないテスト用の会話で、決定と理由を伝えて正常終了します。
+   Claude Code は [ユーザー設定](https://code.claude.com/docs/en/hooks) の env で
+   `OBSIDIAN_IDLE_SAVE_ENABLED` を `"0"` にして公式プラグインの自動保存を止め、
+   SessionStart、UserPromptSubmit、PreCompact、Stop、SessionEnd の 5 件に下記を
+   command として登録します。Agent Skills は `~/.agents/skills` に配置します。
+   公式の PostCompact 自動更新と併用しないでください。
+
+   ```bash
+   env OBSIDIAN_IDLE_SAVE_ENABLED="${OBSIDIAN_CLAUDE_SAVE_ENABLED:-1}" OBSIDIAN_RECALL_ENABLED="${OBSIDIAN_RECALL_ENABLED:-1}" uv run --no-project python -B "$HOME/.agents/skills/obsidian-core/hooks/obsidian_idle_save.py" --agent claude
+   ```
+5. 機密情報を含まないテスト用の会話で「試験用の検索基盤は運用が簡単なので SQLite に決定。」と伝えて正常終了します。
    Vault の `.claude-runs/YYYY-MM-DD.jsonl` で `idle-save` の `starting` と `completed`、
    さらに保存されたノートを確認します。ログ名は上流と共通です。
+   新しいチャットで「試験用の検索基盤と選定理由は？」と尋ね、保存した内容と一致するか確認します。
+   一致しなければ対象フォルダと語句、環境変数、フックの有効状態を確認してください。
    `too_small` は保存条件に達していない状態です。次の会話差分に持ち越します。
    `failed` の場合は CLI のログイン、実行パス、サンドボックス、書き込み権限を確認します。
    エラー終了時は保存位置を戻し、同じセッションの次の保存時に再試行します。
 
 ## 停止と対応範囲
 
-追加した 2 件だけを外し、CLI を再起動します。起動時の
-`OBSIDIAN_IDLE_SAVE_ENABLED=0` でも以後のタイマーを止められます。
+追加したフックだけを外し、CLI を再起動します。起動時の
+`OBSIDIAN_IDLE_SAVE_ENABLED=0`（上記の Claude Code は `OBSIDIAN_CLAUDE_SAVE_ENABLED=0`）でも以後のタイマーを止められます。
 すでに起動した保存処理は終了まで動くことがあります。
 
-対象は Idle Save です。Claude Code の PostCompact 用エージェント、Session Archive、
-Git フックの設定は変更しません。Codex は event_msg、Gemini は発話単位の JSONL を読みます。
+Claude Code の PostCompact 用エージェント、Session Archive、Git フックの設定は変更しません。
+Codex は event_msg の item_completed と旧形式の user_message / agent_message、
+Gemini は発話単位の JSONL を読みます。
 ツールの出力、内部推論、画像、旧式の Gemini の JSON ファイルは読み込みません。
 Claude 専用のモデル指定や Git コミット ID の追加には対応しません。
 CLI のログ形式の変更時には再検証が必要です。

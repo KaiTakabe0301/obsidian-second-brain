@@ -111,7 +111,9 @@ def test_hook_routes_only_explicit_host(tmp_path, monkeypatch, host, reply):
     proc = subprocess.run([sys.executable, str(HOOK_PY), "--agent", host, "--print-hooks"],
                           capture_output=True, text=True, check=True)
     config = json.loads(proc.stdout)["hooks"]
-    assert set(config) == {reply, "SessionEnd"}
+    compact = "PreCompress" if host == "gemini" else "PreCompact"
+    prompt = "BeforeAgent" if host == "gemini" else "UserPromptSubmit"
+    assert set(config) == {reply, "SessionEnd", "SessionStart", compact, prompt}
     for entries in config.values():
         cmd = entries[0]["hooks"][0]["command"]
         if os.name != "nt":
@@ -203,3 +205,84 @@ def test_child_failures_preserve_turns(tmp_path, host, monkeypatch):
         assert box.runs()[-1]["exit_code"] == result
     hook.fire(args, host)
     assert len(prompts) == 3 and all("retry user" in prompt for prompt in prompts)
+
+
+def completed(kind, value):
+    content = [{"type": "text" if kind == "UserMessage" else "Text", "text": value},
+               {"type": "Image", "text": "hidden"}]
+    return {"type": "event_msg", "payload": {"type": "item_completed",
+            "item": {"type": kind, "content": content}}}
+
+
+def test_modern_codex_only_reads_public_messages():
+    hook = _load_module()
+    rows = [completed("UserMessage", "remove"), completed("AgentMessage", "remove"),
+            {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}},
+            completed("UserMessage", "question"), completed("Reasoning", "hidden"),
+            completed("CommandExecution", "hidden"), completed("AgentMessage", "answer"),
+            {"type": "response_item", "payload": {"type": "message", "content": "hidden"}},
+            {"type": "event_msg", "payload": {"type": "item_completed", "item": []}}]
+    lines = hook.agents.spoken_lines("codex", [json.dumps(r).encode() for r in rows], "")
+    assert [json.loads(line)["message"]["content"] for line in lines] == ["question", "answer"]
+    assert hook._short_update([{"role": "user", "text": "SQLite に決定。"}], False)
+    assert not hook._short_update([{"role": "user", "text": "SQLite にする？"}], False)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX stub")
+@pytest.mark.parametrize("host", ["codex", "gemini", "claude"])
+def test_compaction_and_continuation(tmp_path, host):
+    box = Box(tmp_path)
+    if host != "claude":
+        (box.bin / "claude").rename(box.bin / host)
+    rows = {
+        "codex": [completed("UserMessage", "first request"), completed("AgentMessage", "late reply")],
+        "gemini": conversation(host, "sample"),
+        "claude": [{"type": "user", "message": {"content": "first request"}},
+                   {"type": "assistant", "message": {"content": "late reply"}}],
+    }[host]
+    box.add(rows[0])
+    event_name = "PreCompress" if host == "gemini" else "PreCompact"
+    payload = {"session_id": SID, "hook_event_name": event_name, "transcript_path": str(box.transcript)}
+    subprocess.run([sys.executable, str(HOOK_PY), "--agent", host],
+                   input=json.dumps(payload), text=True, check=True, capture_output=True,
+                   env=box.env(OBSIDIAN_IDLE_SAVE_NOTIFY="0"))
+    first, = box.wait_for_calls(1)
+    assert box.runs()[0]["trigger"] == "compact"
+    box.add(rows[1])
+    assert invoke(box, host, OBSIDIAN_IDLE_SAVE_NOTIFY="0").returncode == 0
+    _, second = box.wait_for_calls(2)
+    assert "reply" in stdin_of(second)
+    assert ("sample user" if host == "gemini" else "first request") not in stdin_of(second)
+
+
+@pytest.mark.parametrize("host", ["codex", "gemini", "claude"])
+def test_memory_context(tmp_path, host):
+    box = Box(tmp_path)
+    (box.vault / "_CLAUDE.md").touch()
+    for name in ["Projects", "raw", "Finances", "Health", "Projects/.hidden"]:
+        (box.vault / name).mkdir()
+        (box.vault / name / "Orion.md").write_text(
+            "保存方針を決定" if name == "Projects" else "hidden", encoding="utf-8")
+    (box.vault / "Projects/Orion-2.md").write_text("tags: [private]\nhidden")
+    if os.name != "nt":
+        (box.vault / "Projects/Orion-link.md").symlink_to(box.vault / "raw/Orion.md")
+
+    def query(event, prompt="", **env):
+        payload = {"hook_event_name": event, "cwd": "/repo/orion", "prompt": prompt}
+        proc = subprocess.run([sys.executable, str(HOOK_PY), "--agent", host],
+                              input=json.dumps(payload), text=True, capture_output=True, check=True,
+                              env=box.env(**{"OBSIDIAN_RECALL_ENABLED": "1", **env}))
+        if host == "gemini":
+            assert proc.stdout
+        return json.loads(proc.stdout or "{}").get("hookSpecificOutput", {})
+
+    prompt = "BeforeAgent" if host == "gemini" else "UserPromptSubmit"
+    for output in (query("SessionStart"), query(prompt, "保存方針を教えて")):
+        brief = output["additionalContext"]
+        assert "保存方針" in brief and "hidden" not in brief and len(brief) <= 900
+        assert ("hookEventName" in output) == (host != "gemini")
+    assert not query(prompt, "unrelated")
+    assert not query(prompt, "Orion", OBSIDIAN_IDLE_SAVE_CHILD="1")
+    assert not query("SessionStart", OBSIDIAN_RECALL_ENABLED="0")
+    assert not query("SessionStart", OBSIDIAN_IDLE_SAVE_PROTECT_TAGS="protected")
+    assert not box.state.exists()
