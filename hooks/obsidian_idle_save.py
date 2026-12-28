@@ -635,6 +635,26 @@ INSTRUCTIONS:
    - Unclear conflict: preserve both claims. Record a type: conflict, status: open
      only when both quotes can be traced to their sources. Otherwise leave the
      original intact. Never resolve a conflict by file modification time alone.
+   Classify each claim internally as CREATE, UPDATE, SKIP, SUPERSEDE, CONFLICT
+   or LINK (reference a canonical note without copying the same claim).
+   Reconcile within each note as well as across directly related notes:
+   - Distinguish user decisions and observed results from plans, suggestions
+     and inferred preferences. Support for a tool does not establish active use.
+     An older event received later must not roll back a newer verified state.
+   - On a verified transition of the same claim in the same scope, refresh the
+     For future agent summary and maintain one ## Current State section in
+     the canonical editable task, project or knowledge note. Give the effective
+     date, source, actual result and outstanding checks separately. Replace stale
+     present-tense claims, including in Requirements. Move their exact wording
+     with date and source to ## History once. Keep dated logs, quotes, snapshots,
+     unrelated facts and original evidence intact. Do not mark a whole task
+     done if only one requirement was met. Check directly linked live summaries
+     for this claim and update stale copies or link to the canonical state.
+   - For CONFLICT, check for an existing open conflict before writing. Include
+     both exact source wikilinks in sources, quote each side with its path and
+     line, and do not change either source. Never guess missing provenance.
+   - Re-read edited notes. Verify one current answer per scope, retained history
+     and no duplicate entries. Do not save the classification itself.
 4. Identify all vault-worthy items in the excerpt:
    - Decisions made or confirmed
    - Tasks created, assigned, or completed

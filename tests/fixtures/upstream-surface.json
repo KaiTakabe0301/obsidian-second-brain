@@ -236,7 +236,7 @@
     "adapters/agent-skills/adapter.sh": "aeb92a64194973ce20d95b8f8ff9865beb684a4501c7996247d513a6703bb02c",
     "adapters/gemini-cli/adapter.sh": "c73c712489750d3c4186c55f975680ab59ea576e7967cfa69925a41aaaf456af",
     "adapters/lib.sh": "6d2b3c683d57475528df5e05ddf6ac11e484a20b88d538cbb6c46c1141ef7b60",
-    "hooks/obsidian_idle_save.py": "c45c160d7737bad06f0a7bf08f4b5c8dc725217c05719571595863db234e015c",
+    "hooks/obsidian_idle_save.py": "9f1cf5c00ff5704e5995aea4ae49c246f68a128045b27d3932e8740d6fc7e5cc",
     "integrations/obsidian-mcp-server/vault_ops.py": "67dff466af134ed882e491ed7120cf6297eb0deebc1d8f390a16f1bd677bdf58",
     "scripts/bootstrap_vault.py": "8e7f0b57d027b83c791f2a22f25db63eb38bd261274ee4f11672567299e2d42a",
     "scripts/build.sh": "cd4cb2d6de312babb8380410a564f6d48c43f4b4f59128b3b701a56fd9ee04d3"
