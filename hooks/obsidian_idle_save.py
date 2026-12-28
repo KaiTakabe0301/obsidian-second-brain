@@ -653,6 +653,10 @@ INSTRUCTIONS:
    - For CONFLICT, check for an existing open conflict before writing. Include
      both exact source wikilinks in sources, quote each side with its path and
      line, and do not change either source. Never guess missing provenance.
+     Use a literal vault-relative path and a 1-based line number next to each
+     verbatim quote, e.g. `Knowledge/Example.md:12`. Check both against the file.
+   - For a decision, include its current reasons under ## Rationale. Keep prior
+     and additional reasons together and exclude retired reasons.
    - Re-read edited notes. Verify one current answer per scope, retained history
      and no duplicate entries. Do not save the classification itself.
 4. Identify all vault-worthy items in the excerpt:
@@ -870,6 +874,27 @@ def run_host(host: str, prompt: str, vault: Path, timeout: int) -> int | str:
         return "save_io_error"
 
 
+def evidence_snapshot(vault):
+    # Optional in older distributions. A failed scan must not consume an excerpt.
+    try:
+        import conflict_evidence
+
+        return conflict_evidence.snapshot(vault.resolve())
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
+def complete_evidence(vault, before):
+    if before is None:
+        return
+    try:
+        import conflict_evidence
+
+        conflict_evidence.complete(vault.resolve(), before)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        log_run(vault, "evidence_check_skipped")
+
+
 def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
     vault = Path(args.vault)
     state = state_dir()
@@ -944,10 +969,13 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         log_run(vault, "starting", session=short, chars=len(text), turns=len(info["turns"]),
                 cut_chars=cut, redactions=redactions,
                 trigger="compact" if compact else ("idle" if args.delay else "end"))
+        before = evidence_snapshot(vault)
         if host == "claude":
             result = run_claude(prompt, vault, state / "run.log", timeout)
         else:
             result = run_host(host, prompt, vault, timeout)
+        if result == 0:
+            complete_evidence(vault, before)
         if result != 0 and _read(offset_file) == str(end):
             _write(offset_file, str(start))  # give the turns back for the next save
         if result == 0 and compact:
