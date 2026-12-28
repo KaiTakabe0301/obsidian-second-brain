@@ -655,6 +655,10 @@ def render_home(name: str, preset_key: str, preset: dict, jobs: list, mode: str,
     )
     daily = resolve_folder("Daily", style)
 
+    seed_links = " · ".join(
+        f"[[{resolve_folder(folder, style)}/{note}|{label}]]"
+        for folder, note, label in SEED_NOTES.get(preset_key, ())
+    )
     if style == "wiki":
         # Boards, then every folder this preset has, then the seed notes the
         # preset writes: a wiki-style vault creates those notes too, and a note
@@ -664,10 +668,6 @@ def render_home(name: str, preset_key: str, preset: dict, jobs: list, mode: str,
         folder_links = " · ".join(f"📁 {p.split('/')[-1].replace('-', ' ').title()}"
                                   for p in resolve_folders(preset["folders"], style)
                                   if p not in ("boards", "templates", "_trash"))
-        seed_links = " · ".join(
-            f"[[{resolve_folder(folder, style)}/{note}|{label}]]"
-            for folder, note, label in SEED_NOTES.get(preset_key, ())
-        )
         nav = f"{board_links}\n\n{folder_links}" + (f"\n\n{seed_links}" if seed_links else "")
     elif preset_key == "default":
         primary_job = jobs[0] if jobs else "Work"
@@ -684,7 +684,7 @@ def render_home(name: str, preset_key: str, preset: dict, jobs: list, mode: str,
         folder_links = " · ".join(f"📁 {f.split('/')[0]}"
                                   for f in preset["folders"]
                                   if "/" not in f and f not in ("Boards", "Templates", "_trash"))
-        nav = f"{board_links}\n\n{folder_links}"
+        nav = f"{board_links}\n\n{folder_links}" + (f"\n\n{seed_links}" if seed_links else "")
 
     queries = """## 📅 Recent Daily Notes
 
