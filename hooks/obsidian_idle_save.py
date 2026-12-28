@@ -334,7 +334,8 @@ def hook(payload: dict, host: str = "claude") -> None:
     if skip_reason(host):
         return
     event = payload.get("hook_event_name", "")
-    if event not in (agents.REPLY[host], "SessionEnd"):
+    compact = event == agents.COMPACT[host]
+    if event not in (agents.REPLY[host], "SessionEnd") and not compact:
         return
     vault = osb_env.vault_path()
     if not vault or not Path(vault).is_dir():
@@ -345,11 +346,11 @@ def hook(payload: dict, host: str = "claude") -> None:
         return
     token = uuid.uuid4().hex
     _write(state_dir() / f"{state_key(host, session)}.token", token)
-    delay = _int("OBSIDIAN_IDLE_SAVE_SECONDS", 300) if event != "SessionEnd" else 0
+    delay = _int("OBSIDIAN_IDLE_SAVE_SECONDS", 300) if event == agents.REPLY[host] else 0
     _spawn_detached(["--fire", "--session", session, "--token", token,
                      "--transcript", str(transcript), "--vault", vault,
                      "--delay", str(delay), "--agent", host,
-                     "--cwd=" + str(payload.get("cwd") or "")])
+                     "--cwd=" + str(payload.get("cwd") or "")] + (["--compact"] if compact else []))
 
 
 # ── fire mode ────────────────────────────────────────────────────────────────
@@ -755,7 +756,9 @@ def _short_update(turns: list[dict], continuing: bool, *, closing: bool = False)
                 continue
             if not closing and _ACKNOWLEDGEMENT.fullmatch(text):
                 continue
-            if continuing or ("?" not in text and _COMPLETION.match(text)):
+            if continuing or (not re.search(r"[?？]", text) and (
+                _COMPLETION.match(text) or re.search(r"(?:決定|採用|完了|にします|にした|にする)[。！!]*$", text)
+            )):
                 return True
     return False
 
@@ -825,8 +828,14 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         text, info, redactions = excerpt(tail, state / f".{session}.slice.jsonl")
         users = sum(1 for turn in info["turns"] if turn["role"] == "user")
         min_chars = _int("OBSIDIAN_IDLE_SAVE_MIN_CHARS", 1500, minimum=0)
-        if users == 0 or (
+        compact = getattr(args, "compact", False) is True
+        # A compact can split a user request from its answer.
+        compact_offset = state / f"{session}.compact"
+        continuation = (start > 0 and len(tail) == len(lines) and _read(compact_offset) == str(start)
+                        and any(t["role"] == "agent" for t in info["turns"]))
+        if (users == 0 and not continuation) or (
             len(text) < min_chars
+            and not compact and not (users == 0 and continuation)
             and not _short_update(info["turns"], continuing, closing=not args.delay)
         ):
             # Not advanced: the turns stay and join the next excerpt. No
@@ -842,13 +851,16 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         prompt = build_prompt(vault, session, info.get("cwd", ""), len(info["turns"]), text, host)
         started = time.time()
         log_run(vault, "starting", session=short, chars=len(text), turns=len(info["turns"]),
-                cut_chars=cut, redactions=redactions, trigger="end" if not args.delay else "idle")
+                cut_chars=cut, redactions=redactions,
+                trigger="compact" if compact else ("idle" if args.delay else "end"))
         if host == "claude":
             result = run_claude(prompt, vault, state / "run.log", timeout)
         else:
             result = run_host(host, prompt, vault, timeout)
         if result != 0 and _read(offset_file) == str(end):
             _write(offset_file, str(start))  # give the turns back for the next save
+        if result == 0 and compact:
+            _write(compact_offset, str(end))
         took = int(time.time() - started)
         log_run(vault, "completed" if result == 0 else "failed", session=short,
                 exit_code=result, duration_sec=took)
@@ -878,6 +890,20 @@ def main(argv: list[str] | None = None) -> int:
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             if isinstance(payload, dict):
+                event = payload.get("hook_event_name")
+                if event in ("SessionStart", agents.PROMPT[options.agent]):
+                    from memory_context import context_for
+
+                    brief = context_for(payload, options.agent)
+                    if brief:
+                        output = {"additionalContext": brief}
+                        if options.agent != "gemini":
+                            output["hookEventName"] = event
+                        print(json.dumps({"hookSpecificOutput": output}))
+                        return 0
+                    if options.agent == "gemini":
+                        print("{}")
+                    return 0
                 hook(payload, options.agent)
         except Exception:  # a hook must never break the session it runs in
             pass
@@ -893,6 +919,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--transcript", required=True)
     ap.add_argument("--vault", required=True)
     ap.add_argument("--delay", type=int, default=0)
+    ap.add_argument("--compact", action="store_true")
     args = ap.parse_args(argv)
     try:
         fire(args, args.agent, args.cwd)

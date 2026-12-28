@@ -14,6 +14,8 @@ import sys
 from pathlib import Path
 
 REPLY = {"claude": "Stop", "codex": "Stop", "gemini": "AfterAgent"}
+COMPACT = {"claude": "PreCompact", "codex": "PreCompact", "gemini": "PreCompress"}
+PROMPT = {"claude": "UserPromptSubmit", "codex": "UserPromptSubmit", "gemini": "BeforeAgent"}
 LABEL = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI"}
 _SAVE = re.compile(r"^(?:/|\$)(?:obsidian-second-brain:)?obsidian-save(?:\s|$)")
 
@@ -34,7 +36,7 @@ def spoken_lines(host: str, lines: list[bytes], cwd: str) -> list[bytes]:
     """Adapt only public speech to the existing archive reader's turn format.
 
     Codex records a second copy in response_item alongside injected context,
-    tool calls and reasoning. Read only the user/agent events. Gemini stores
+    tool calls and reasoning. Read only completed speech or legacy events. Gemini stores
     Part lists: never serialize a tool response, attachment or thought.
     """
     turns: list[dict] = []
@@ -57,10 +59,23 @@ def spoken_lines(host: str, lines: list[bytes], cwd: str) -> list[bytes]:
                         if turns.pop()["type"] == "user":
                             count -= 1
                 continue
-            if kind not in ("user_message", "agent_message"):
+            if kind == "item_completed":
+                item = payload.get("item")
+                if not isinstance(item, dict) or item.get("type") not in ("UserMessage", "AgentMessage"):
+                    continue
+                user = item["type"] == "UserMessage"
+                parts = item.get("content")
+                if not isinstance(parts, list):
+                    continue
+                text = "\n".join(
+                    p["text"] for p in parts if isinstance(p, dict)
+                    and p.get("type") in ("text", "Text") and isinstance(p.get("text"), str)
+                )
+            elif kind in ("user_message", "agent_message"):
+                user = kind == "user_message"
+                text = payload.get("message")
+            else:
                 continue
-            user = kind == "user_message"
-            text = payload.get("message")
         elif host == "gemini":
             if "$rewindTo" in row:
                 for i, turn in enumerate(turns):
@@ -114,7 +129,12 @@ def hooks_config(host: str, script: Path) -> dict:
         raise ValueError("Claude hooks ship with the plugin")
     parts = [sys.executable, str(script), "--agent", host]
     cmd = subprocess.list2cmdline(parts) if sys.platform == "win32" else shlex.join(parts)
-    handler = {"type": "command", "command": cmd}
-    if host == "gemini":
-        handler["name"] = "obsidian-idle-save"
-    return {"hooks": {event: [{"hooks": [handler]}] for event in (REPLY[host], "SessionEnd")}}
+    events = (REPLY[host], "SessionEnd", COMPACT[host], "SessionStart", PROMPT[host])
+    groups = {}
+    for event in events:
+        handler = {"type": "command", "command": cmd}
+        if host == "gemini":
+            handler["name"] = ("obsidian-recall" if event in ("SessionStart", PROMPT[host])
+                               else "obsidian-idle-save")
+        groups[event] = [{"hooks": [handler]}]
+    return {"hooks": groups}
