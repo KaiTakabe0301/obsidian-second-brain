@@ -94,16 +94,7 @@ def test_wiki_style_builds_only_the_wiki_layout(tmp_path, preset):
 
 
 INSPECTION_CASES = [
-    pytest.param(
-        preset, style,
-        marks=pytest.mark.xfail(
-            strict=True,
-            reason="Pre-existing, not introduced by --style: the researcher preset seeds "
-                   "Reading Queue/_Queue.md with no incoming link, so vault_health reports "
-                   "an orphan. A wiki-style vault creates that folder too, but its Home links "
-                   "the preset's seed notes, so only the Obsidian-style vault has the orphan.",
-        ) if (preset, style) == ("researcher", "obsidian") else (),
-    )
+    (preset, style)
     for preset in sorted(bv.PRESETS)
     for style in bv.STYLES
 ]

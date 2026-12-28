@@ -806,6 +806,7 @@ def search(
     query: str, *, limit: int = 6, semantic: Optional[bool] = None,
     on_semantic_fallback: Optional[Callable[[str], None]] = None,
     with_scores: bool = False,
+    allowed_paths: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Bounded keyword search over vault markdown, fused with local semantic search
     when an embedding index + Ollama are available (else pure lexical).
@@ -821,6 +822,9 @@ def search(
     The eval harness turns it on to judge no-answer cases against a threshold.
     Ranking is identical either way."""
     vault = resolve_vault()
+    if allowed_paths is not None:
+        # A semantic index can introduce hits outside the approved set.
+        semantic = False
     terms = _query_terms(query)
     if not terms:
         # Query was all stopwords/short tokens - fall back to the raw terms so a
@@ -842,7 +846,10 @@ def search(
     # this against the index for free rather than walking the vault a second time.
     seen: List[str] = []
     truncated = False
-    for i, md in enumerate(_iter_notes(vault)):
+    paths = _iter_notes(vault)
+    if allowed_paths is not None:
+        paths = (md for md in paths if md.relative_to(vault).as_posix() in allowed_paths)
+    for i, md in enumerate(paths):
         if i >= _MAX_FILES_SCANNED:
             truncated = True
             break

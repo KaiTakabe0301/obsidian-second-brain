@@ -31,9 +31,16 @@ CLI 側の設定や有効なツールにも注意してください。
 
 `OBSIDIAN_RECALL_ENABLED=1` を指定すると SessionStart で作業フォルダ名と題名が一致するノートを、
 UserPromptSubmit（Gemini は BeforeAgent）で質問に関連するノートを探します。
-検索はローカルで行い、一致した場合だけ最大 4 件、計 900 文字の抜粋を利用中のモデルに渡します。
+対象を絞ってから公式の vault_ops.search で語彙検索し、一致した場合だけ最大 4 件、計 900 文字の抜粋を利用中のモデルに渡します。
+失効状態と置換関係がある旧決定は自動参照から除外します。手動検索では履歴も取得できます。
+未解決の type: conflict の sources にあるノートは、解決するまで自動参照から外します。
+複数の話題が同じ出典にあるときは、そのノート全体が一時的に対象外です。
+決定の decision 欄も抜粋の候補にし、履歴見出しや失効を示す表現がある行を除きます。
+自由記述のすべての表現やリンクのない矛盾は判別できません。
+判定には記録されたメタデータが必要です。印のない矛盾の点検には obsidian-reconcile --report-only を使います。
+追加の共有手順は [PORTABLE.ja.md](PORTABLE.ja.md) を参照してください。
 全プロジェクトが対象です。Projects、Dev Logs、Knowledge、Learning、Ideas、Tools、Tasks と
-wiki 配下の projects、logs、concepts が対象です。raw、個人の財務・健康フォルダ、
+wiki 配下の projects、logs、concepts、decisions が対象です。raw、個人の財務・健康フォルダ、
 リンク先、private タグや秘密情報のパターンを検出したノートは除外します。
 機密情報の完全な検出は保証できません。指定した保護タグがある場合は自動参照を停止します。
 保存と参照はそれぞれ 0 を指定して独立に停止できます。
@@ -100,5 +107,10 @@ Claude Code の PostCompact 用エージェント、Session Archive、Git フッ
 Codex は event_msg の item_completed と旧形式の user_message / agent_message、
 Gemini は発話単位の JSONL を読みます。
 ツールの出力、内部推論、画像、旧式の Gemini の JSON ファイルは読み込みません。
-Claude 専用のモデル指定や Git コミット ID の追加には対応しません。
+モデル指定は Claude 用の OBSIDIAN_IDLE_SAVE_MODEL と分離し、
+OBSIDIAN_IDLE_SAVE_CODEX_MODEL と OBSIDIAN_IDLE_SAVE_GEMINI_MODEL を使います。
+未指定または default はホストの設定に従います。
+OBSIDIAN_IDLE_SAVE_GIT_IDS=1 では、対応する実行成功記録からコミット ID だけを追加します。
+Codex は exec_command_end、Gemini は toolCalls の成功記録が必要です。
+記録がない場合や手動保存をまたぐ場合、曖昧な結果の場合は省略します。
 CLI のログ形式の変更時には再検証が必要です。

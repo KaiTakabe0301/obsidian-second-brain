@@ -70,6 +70,11 @@ command_body() {
 # Exit 1 if its `exclude:` frontmatter list contains the platform.
 should_include() {
   local file="$1" platform="$2"
+  # Only this explicit variant supports a host-provided Calendar connector.
+  if [[ "${OSB_PORTABLE:-0}" == 1 && "${file##*/}" == obsidian-calendar.md &&
+        ( "$platform" == agent-skills || "$platform" == gemini-cli ) ]]; then
+    return 0
+  fi
   local raw; raw="$(parse_frontmatter "$file" exclude)"
   [[ -z "$raw" || "$raw" == "[]" ]] && return 0
   local tokens; tokens="$(echo "$raw" | tr -d '[]' | tr ',' ' ' | xargs)"
@@ -397,6 +402,26 @@ copy_codex_hooks() {
     fi
     cp "$1/hooks/$f" "$dst/$f"
   done
+}
+
+# Keep original playbooks beside the translated skills for the MCP server.
+copy_portable_runtime() {
+  local src="$1" dst="$2"
+  mkdir -p "$dst/commands" "$dst/integrations/obsidian-mcp-server"
+  cp "$src/SKILL.md" "$dst/references/operating-manual.md"
+  if [[ "$dst" == */obsidian-core ]]; then
+    cp "$src"/commands/*.md "$dst/commands/"
+  fi
+  cp "$src"/integrations/obsidian-mcp-server/{server,skills_ext}.py "$dst/integrations/obsidian-mcp-server/"
+  cp "$src/integrations/obsidian-mcp-server/README.md" "$dst/integrations/obsidian-mcp-server/"
+  cat >> "$dst/integrations/obsidian-mcp-server/README.md" <<'EOF'
+
+Resolve references/ai-first-rules.md relative to the installed toolkit root
+(two levels above this README). If it is missing, search upward for the
+toolkit root. If the spec is still unavailable, say so before writing and stop.
+EOF
+  copy_codex_hooks "$src" "$dst"
+  cp "$src/hooks/"{load_vault_context,portable_events}.py "$dst/hooks/"
 }
 
 # copy_references_rewritten <src-refs-dir> <dst-refs-dir> <platform_dir>

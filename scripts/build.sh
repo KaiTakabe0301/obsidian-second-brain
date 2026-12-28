@@ -26,12 +26,17 @@ source "$SCRIPT_DIR/lib.sh"
 
 # ── Parse args ──────────────────────────────────────────────────────────────
 PLATFORM=""
+OSB_PORTABLE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --portable) OSB_PORTABLE=1; shift ;;
     --platform) PLATFORM="$2"; shift 2 ;;
     --help|-h)
       cat <<'EOF'
-Usage: bash scripts/build.sh [--platform <name>]
+Usage: bash scripts/build.sh [--platform <name>] [--portable]
+
+--portable builds agent-skills and gemini-cli under dist-portable/ with
+the optional Calendar connector, manual, maintenance and MCP tools.
 
 Without --platform, builds every platform listed under adapters/.
 
@@ -76,16 +81,27 @@ build_one() {
   source "$adapter"
 
   local dist_dir="$REPO_ROOT/dist/$platform"
+  if [[ "$OSB_PORTABLE" == 1 ]]; then
+    dist_dir="$REPO_ROOT/dist-portable/$platform"
+  fi
   rm -rf "$dist_dir"
   mkdir -p "$dist_dir"
 
   adapter_build "$REPO_ROOT" "$dist_dir"
+  if [[ "$OSB_PORTABLE" == 1 ]]; then
+    local core="$dist_dir/skills/obsidian-core"
+    [[ "$platform" == agent-skills ]] || core="$dist_dir/.gemini"
+    copy_portable_runtime "$REPO_ROOT" "$core"
+    cp "$REPO_ROOT/"{PORTABLE,IDLE-SAVE}.ja.md "$dist_dir/"
+    # The standard installation instructions point back to the non-portable tree.
+    cp "$REPO_ROOT/PORTABLE.ja.md" "$dist_dir/INSTALL.md"
+  fi
   # Credit ships inside the build, not only in adapters/OWNERS.md. Done here
   # rather than in each adapter so claiming a platform stays a one-line edit to
   # one table instead of a change to seven files.
   append_owner_credit "$dist_dir" "$platform"
 
-  success "$platform → dist/$platform/"
+  success "$platform → ${dist_dir#"$REPO_ROOT/"}"
 }
 
 # ── Validate exclude: tokens ────────────────────────────────────────────────
@@ -119,7 +135,13 @@ validate_excludes() (
 validate_excludes || exit 1
 
 # ── Main ────────────────────────────────────────────────────────────────────
-if [[ -n "$PLATFORM" ]]; then
+if [[ "$OSB_PORTABLE" == 1 ]]; then
+  case "$PLATFORM" in
+    "") ( build_one agent-skills ); ( build_one gemini-cli ) ;;
+    agent-skills|gemini-cli) build_one "$PLATFORM" ;;
+    *) die "--portable supports agent-skills and gemini-cli" ;;
+  esac
+elif [[ -n "$PLATFORM" ]]; then
   build_one "$PLATFORM"
 else
   info "No --platform given; building all"
@@ -134,5 +156,10 @@ fi
 # invokes build.sh by absolute path with no cd, so `find dist ...` resolved against
 # whatever directory the user was in, found nothing, and the `|| true` swallowed it -
 # then install_build copied the bytecode straight into the user's vault.
+if [[ "$OSB_PORTABLE" == 1 ]]; then
+  find "$REPO_ROOT/dist-portable" -type f -name "*.pyc" -delete
+  find "$REPO_ROOT/dist-portable" -depth -type d -name "__pycache__" -empty -delete
+  exit 0
+fi
 find "$REPO_ROOT/dist" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
 find "$REPO_ROOT/dist" -name "*.pyc" -delete 2>/dev/null || true

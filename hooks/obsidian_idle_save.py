@@ -451,6 +451,57 @@ def _commit_id(output: object) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def host_commit_ids(host: str, lines: list[bytes]) -> list[str]:
+    """Only accept a completed call with an attached command and unambiguous result."""
+    if osb_env.env_value("OBSIDIAN_IDLE_SAVE_GIT_IDS") != "1":
+        return []
+    ids = []
+    for raw in lines:
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if host == "codex" and row.get("type") == "event_msg":
+            evt = row.get("payload")
+            if not isinstance(evt, dict):
+                continue
+            if evt.get("type") == "thread_rolled_back":
+                ids.clear()
+            if (evt.get("type") != "exec_command_end" or not evt.get("call_id")
+                    or evt.get("exit_code") != 0 or evt.get("status") != "completed"):
+                continue
+            cmd = evt.get("command")
+            if not isinstance(cmd, list) or not all(isinstance(x, str) for x in cmd):
+                continue
+            if (len(cmd) == 3 and Path(cmd[0]).name in {"zsh", "bash", "sh"}
+                    and cmd[1] in {"-c", "-lc"}):
+                command = cmd[2]
+            else:
+                command = shlex.join(cmd)
+            if _is_git_commit(command):
+                key = _commit_id({"stdout": evt.get("aggregated_output")})
+                if key:
+                    ids.append(key)
+        elif host == "gemini":
+            if "$rewindTo" in row:
+                ids.clear()
+            calls = row.get("toolCalls")
+            if row.get("type") != "gemini" or not isinstance(calls, list):
+                continue
+            for call in calls:
+                if (not isinstance(call, dict) or call.get("name") != "run_shell_command"
+                        or not call.get("id") or call.get("status") != "success"
+                        or call.get("error") or not isinstance(call.get("args"), dict)
+                        or not _is_git_commit(call["args"].get("command"))):
+                    continue
+                key = _commit_id({"stdout": call.get("resultDisplay")})
+                if key:
+                    ids.append(key)
+    return list(dict.fromkeys(ids))
+
+
 def _git_commit_ids(lines: list[bytes]) -> list[str]:
     """Match a successful shell result to its call. Never copy the command or output."""
     pending: set[str] = set()
@@ -574,6 +625,16 @@ INSTRUCTIONS:
 3. Earlier parts of this session may already be saved, by an earlier automatic
    save or by a manual /obsidian-save. Search before writing anything, and update
    the note that already holds an item instead of adding a second copy.
+   Compare the same entity, scope and effective date before writing:
+   - Identical claim, no new evidence: skip it, including duplicate daily entries.
+     If nothing remains, stop without writing.
+   - Additional evidence: update the matching section and keep its sources.
+   - Explicit replacement: retain the dated history. For distinct decisions,
+     use relations.supersedes and relations.superseded_by with exact wikilinks.
+     Never retire a whole note for a change to just one of its claims.
+   - Unclear conflict: preserve both claims. Record a type: conflict, status: open
+     only when both quotes can be traced to their sources. Otherwise leave the
+     original intact. Never resolve a conflict by file modification time alone.
 4. Identify all vault-worthy items in the excerpt:
    - Decisions made or confirmed
    - Tasks created, assigned, or completed
@@ -774,7 +835,11 @@ def run_host(host: str, prompt: str, vault: Path, timeout: int) -> int | str:
         # Some clients cannot read the skill directory outside the vault.
         rules = (SKILL_ROOT / "references" / "ai-first-rules.md").read_text(encoding="utf-8")
         prompt += "\nAI-FIRST RULES:\n" + rules
-        result = subprocess.run(agents.command(host, binary), input=prompt,
+        command = agents.command(host, binary)
+        model = osb_env.env_value(f"OBSIDIAN_IDLE_SAVE_{host.upper()}_MODEL")
+        if model and model.lower() != "default":
+            command.insert(-1 if host == "codex" else 1, "--model=" + model)
+        result = subprocess.run(command, input=prompt,
                                 encoding="utf-8", cwd=vault, timeout=timeout,
                                 env={**os.environ, CHILD_KEY: "1"},
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -820,12 +885,18 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         except ValueError:
             saved = 0
         lines, end, start = new_lines(transcript, saved)
+        raw_lines = lines
         if host != "claude":
             lines = agents.spoken_lines(host, lines, cwd)
         tail = after_last_manual_save(lines)
         # Use the effective offset. A rewritten transcript starts a new chat.
         continuing = start > 0 or len(tail) < len(lines)
         text, info, redactions = excerpt(tail, state / f".{session}.slice.jsonl")
+        if host != "claude" and len(tail) == len(lines) and text:
+            # Never include pre-save IDs when a manual save split this excerpt.
+            ids = host_commit_ids(host, raw_lines)
+            if ids:
+                text += "\n\n[Git commit IDs reported in this excerpt] " + ", ".join(ids)
         users = sum(1 for turn in info["turns"] if turn["role"] == "user")
         min_chars = _int("OBSIDIAN_IDLE_SAVE_MIN_CHARS", 1500, minimum=0)
         compact = getattr(args, "compact", False) is True
