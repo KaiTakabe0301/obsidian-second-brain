@@ -616,3 +616,95 @@ def test_symlinked_note_round_trips(vault, tmp_path):
 
     assert result["refused"] == []
     assert (vault / "People/link.md").readlink() == Path("Ada.md")
+
+
+def test_save_fails_closed_when_reservation_unavailable(vault, tmp_path):
+    folder = tmp_path / "home/.config/obsidian-second-brain/vault-writers"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("not a directory")
+    result = cp(vault, tmp_path, "begin", "--label", "obsidian-save", rc=1)
+    assert not result["ok"] and result["id"] is None
+    assert not cp(vault, tmp_path, "list")["checkpoints"]
+
+
+def test_failed_end_releases_reservation(vault, tmp_path):
+    import sqlite3
+
+    first = cp(vault, tmp_path, "begin", "--label", "obsidian-save")["id"]
+    cp(vault, tmp_path, "prune", "--keep", "0")
+    assert not cp(vault, tmp_path, "end", first, rc=1)["ok"]
+    db = next((tmp_path / "home").rglob("vault-writers/*.sqlite3"))
+    with sqlite3.connect(db) as connection:
+        assert connection.execute("SELECT owner FROM active").fetchone() is None
+
+
+def test_stale_save_cannot_close_a_newer_lease_or_undo_later_notes(vault, tmp_path):
+    import sqlite3
+
+    first = cp(vault, tmp_path, "begin", "--label", "obsidian-save")["id"]
+    # Simulate a crashed manual writer without sleeping through the lease.
+    db = next((tmp_path / "home").rglob("vault-writers/*.sqlite3"))
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE active SET expires = 0")
+    second = cp(vault, tmp_path, "begin", "--label", "obsidian-save")["id"]
+    assert first != second
+    assert not cp(vault, tmp_path, "end", first, rc=1)["ok"]
+    write(vault, "Later.md", "second")
+    assert cp(vault, tmp_path, "end", second)["ok"]
+    assert not cp(vault, tmp_path, "undo", first, "--apply", rc=1)["ok"]
+    assert read(vault, "Later.md") == "second"
+    assert cp(vault, tmp_path, "show", second)["added"] == ["Later.md"]
+
+
+def test_separate_manual_writers_and_separate_vaults(vault, tmp_path):
+    first = cp(vault, tmp_path, "begin", "--label", "obsidian-save")["id"]
+    other = tmp_path / "other"
+    other.mkdir()
+    proc = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--vault", str(vault), "begin", "--label", "obsidian-save"],
+        stdout=subprocess.PIPE, env=_env(tmp_path),
+    )
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(timeout=0.4)
+        independent = cp(other, tmp_path, "begin", "--label", "obsidian-save")
+        assert independent["skipped"] and independent["id"]
+        assert cp(other, tmp_path, "end", independent["id"])["ok"]
+        write(vault, "First.md", "first")
+    finally:
+        cp(vault, tmp_path, "end", first)
+    result = json.loads(proc.communicate(timeout=8)[0])
+    assert result["ok"] and result["id"] != first
+    write(vault, "Second.md", "second")
+    assert cp(vault, tmp_path, "end", result["id"])["ok"]
+    assert cp(vault, tmp_path, "show", first)["added"] == ["First.md"]
+    assert cp(vault, tmp_path, "show", result["id"])["added"] == ["Second.md"]
+
+
+def test_held_idle_transaction_released_on_worker_exit(vault, tmp_path):
+    # Kill a test-only writer while it holds the live SQLite transaction.
+    script = (
+        "import sys,time; from pathlib import Path; import vault_writer as w\n"
+        "with w.writer(Path(sys.argv[1])):\n"
+        " print('ready', flush=True)\n"
+        " time.sleep(30)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(vault)], cwd=SCRIPT.parent,
+        stdout=subprocess.PIPE, env=_env(tmp_path),
+    ) as idle:
+        assert idle.stdout.readline().strip() == b"ready"
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT), "--vault", str(vault), "begin",
+             "--label", "obsidian-save"], stdout=subprocess.PIPE, env=_env(tmp_path),
+        )
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.4)
+            write(vault, "Idle.md", "keep")
+        finally:
+            idle.terminate()
+    save = json.loads(proc.communicate(timeout=8)[0])
+    write(vault, "Manual.md", "manual")
+    assert cp(vault, tmp_path, "end", save["id"])["ok"]
+    assert cp(vault, tmp_path, "show", save["id"])["added"] == ["Manual.md"]

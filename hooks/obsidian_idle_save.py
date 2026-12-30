@@ -102,6 +102,7 @@ SKILL_ROOT = HOOK_DIR.parent
 sys.path.insert(0, str(SKILL_ROOT / "scripts"))
 import idle_save_agents as agents  # noqa: E402
 import osb_env  # noqa: E402
+import vault_writer  # noqa: E402
 
 ENABLE_KEY = "OBSIDIAN_IDLE_SAVE_ENABLED"
 CHILD_KEY = "OBSIDIAN_IDLE_SAVE_CHILD"
@@ -334,6 +335,11 @@ def hook(payload: dict, host: str = "claude") -> None:
     if skip_reason(host):
         return
     event = payload.get("hook_event_name", "")
+    if host == "codex" and event in ("SessionStart", agents.PROMPT[host]):
+        session = str(payload.get("session_id") or "")
+        if SESSION_ID.fullmatch(session) and osb_env.vault_path():
+            vault_writer.remember_codex(session)
+        return
     compact = event == agents.COMPACT[host]
     if event not in (agents.REPLY[host], "SessionEnd") and not compact:
         return
@@ -341,6 +347,8 @@ def hook(payload: dict, host: str = "claude") -> None:
     if not vault or not Path(vault).is_dir():
         return
     session = str(payload.get("session_id") or "")
+    if event == "SessionEnd" and SESSION_ID.fullmatch(session):
+        vault_writer.session_ended(Path(vault), host, session)
     transcript = Path(str(payload.get("transcript_path") or ""))
     if not SESSION_ID.fullmatch(session) or not transcript.is_file():
         return
@@ -916,6 +924,11 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         if quiet_for < args.delay * 0.8:
             return  # the chat moved on; its next reply arms a new timer
 
+    with vault_writer.writer(vault):
+        _save_pending(args, host, cwd, state, session, token_file, transcript, vault, short)
+
+
+def _save_pending(args, host, cwd, state, session, token_file, transcript, vault, short):
     timeout = _int("OBSIDIAN_IDLE_SAVE_TIMEOUT", 1200, minimum=30)
     lock = state / "run.lock"
     if not _acquire(lock, stale_after=timeout + 300, wait_up_to=2 * timeout):
@@ -961,9 +974,8 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
         project = Path(info["cwd"]).name if info.get("cwd") else ""
         where = (chat_title(transcript) if _notify_on() else "") or f"session {short}"
         text, cut = cut_middle(text, _int("OBSIDIAN_IDLE_SAVE_MAX_CHARS", 120000, minimum=2000))
-        # Claim the turns before the run, so a save queued behind this one
-        # never sends them again.
-        _write(offset_file, str(end))
+        # Both locks cover the read and the commit. A killed worker must not
+        # claim a transcript before the CLI has finished writing its notes.
         prompt = build_prompt(vault, session, info.get("cwd", ""), len(info["turns"]), text, host)
         started = time.time()
         log_run(vault, "starting", session=short, chars=len(text), turns=len(info["turns"]),
@@ -976,8 +988,7 @@ def fire(args: argparse.Namespace, host: str = "claude", cwd: str = "") -> None:
             result = run_host(host, prompt, vault, timeout)
         if result == 0:
             complete_evidence(vault, before)
-        if result != 0 and _read(offset_file) == str(end):
-            _write(offset_file, str(start))  # give the turns back for the next save
+        _write(offset_file, str(end if result == 0 else start))
         if result == 0 and compact:
             _write(compact_offset, str(end))
         took = int(time.time() - started)
@@ -1013,6 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
                 if event in ("SessionStart", agents.PROMPT[options.agent]):
                     from memory_context import context_for
 
+                    hook(payload, options.agent)
                     brief = context_for(payload, options.agent)
                     if brief:
                         output = {"additionalContext": brief}

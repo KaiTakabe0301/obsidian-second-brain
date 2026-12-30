@@ -50,6 +50,26 @@ def test_command_complete(portable, name):
     assert "## AI-first vault rule (embedded)" in skill
 
 
+def test_portable_save_shares_lock_across_adapters(portable, isolated):
+    core, gemini = portable
+    for kit in portable:
+        for path in ("scripts/vault_writer.py", "scripts/vault_checkpoint.py",
+                     "hooks/obsidian_idle_save.py"):
+            assert (kit / path).read_bytes() == (ROOT / path).read_bytes()
+        subprocess.run([sys.executable, str(kit / "hooks/obsidian_idle_save.py"),
+                        "--agent", "codex", "--print-hooks"], cwd=isolated, check=True)
+
+    def checkpoint(kit, *args):
+        return json.loads(subprocess.check_output(
+            [sys.executable, str(kit / "scripts/vault_checkpoint.py"), "--vault",
+             str(isolated), *args], cwd=isolated, timeout=10,
+        ))
+
+    lease = checkpoint(core, "begin", "--label", "obsidian-save")
+    assert lease["ok"] and lease["skipped"] and lease["id"]
+    assert checkpoint(gemini, "end", lease["id"])["ok"]
+
+
 @pytest.mark.parametrize("host", HOSTS)
 @pytest.mark.parametrize("event", ["prompt", "SessionStart"])
 def test_installed_recall(portable, isolated, host, event):

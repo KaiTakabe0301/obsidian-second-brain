@@ -236,10 +236,12 @@
     "adapters/agent-skills/adapter.sh": "aeb92a64194973ce20d95b8f8ff9865beb684a4501c7996247d513a6703bb02c",
     "adapters/gemini-cli/adapter.sh": "c73c712489750d3c4186c55f975680ab59ea576e7967cfa69925a41aaaf456af",
     "adapters/lib.sh": "6d2b3c683d57475528df5e05ddf6ac11e484a20b88d538cbb6c46c1141ef7b60",
-    "hooks/obsidian_idle_save.py": "5a7a349f30e4f71535c9fa878bf8897887f866bf581859dfb19accdedef87075",
+    "commands/obsidian-save.md": "35c8c34ee3443fc0dd11faa2658772f2813d46fda5ceeb6c5f0e35e8f1c1c705",
+    "hooks/obsidian_idle_save.py": "adaae6ec499dd7541f26ae42e95223e13e4754a83257db91c6c233bf324006cc",
     "integrations/obsidian-mcp-server/vault_ops.py": "67dff466af134ed882e491ed7120cf6297eb0deebc1d8f390a16f1bd677bdf58",
     "scripts/bootstrap_vault.py": "8e7f0b57d027b83c791f2a22f25db63eb38bd261274ee4f11672567299e2d42a",
-    "scripts/build.sh": "cd4cb2d6de312babb8380410a564f6d48c43f4b4f59128b3b701a56fd9ee04d3"
+    "scripts/build.sh": "cd4cb2d6de312babb8380410a564f6d48c43f4b4f59128b3b701a56fd9ee04d3",
+    "scripts/vault_checkpoint.py": "9ce8736c1429a42a2c4f8c262a131b570a52dfe79297721cb843225e830e73b7"
   },
   "cases": [
     ["C001", "commands/create-command.md", "", "create-command"],

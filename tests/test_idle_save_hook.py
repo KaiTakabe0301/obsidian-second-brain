@@ -65,6 +65,7 @@ class Box:
             f'printf \'ARG=%s\\n\' "$@"; echo "STDIN<<<"; cat; }} > "{self.calls}/call-$n.txt"\n'
             # STUB_NOTES="a b": the save writes a.md and b.md into the vault (its cwd).
             'for note in ${STUB_NOTES:-}; do echo saved > "$note.md"; done\n'
+            'if [[ -n "${STUB_DAILY:-}" ]]; then echo "$STUB_DAILY" >> Daily.md; fi\n'
             'exit "${STUB_EXIT:-0}"\n',
             encoding="utf-8",
         )
@@ -301,6 +302,7 @@ def test_a_manual_save_moves_the_start(box, marker):
 
 def test_automation_needs_a_user_turn_to_start_an_idle_save(box, monkeypatch):
     hook = _load_module()
+    monkeypatch.setattr(hook.osb_env, "config_dir", lambda: box.root)
     save = Mock(return_value=0)
     monkeypatch.setattr(hook, "state_dir", lambda: box.root)
     monkeypatch.setattr(hook, "run_claude", save)
@@ -485,6 +487,7 @@ def test_a_short_last_update_is_saved_when_a_saved_chat_closes(box):
 def short_chat(tmp_path, monkeypatch):
     """Drive both triggers without a timer, a real Claude or a shell stub."""
     hook = _load_module()
+    monkeypatch.setattr(hook.osb_env, "config_dir", lambda: tmp_path)
     transcript = tmp_path / "test.jsonl"
     token = tmp_path / f"{SID}.token"
     token.write_text("armed")
@@ -507,6 +510,23 @@ def short_chat(tmp_path, monkeypatch):
                                      transcript=str(transcript), delay=int(idle)))
 
     return fire, save, offset
+
+
+def test_interrupted_save_leaves_offset_for_retry(short_chat):
+    fire, save, offset = short_chat
+    fire(*chat("BEFORE"))
+    before = offset.read_text()
+    save.side_effect = InterruptedError("worker interrupted")
+    with pytest.raises(InterruptedError):
+        fire(*chat("PENDING"))
+    assert offset.read_text() == before
+    save.side_effect = None
+    fire()
+    assert save.call_count == 3 and offset.read_text() != before
+    prompt = save.call_args.args[0]
+    assert "PENDING-USER" in prompt and "BEFORE-USER" not in prompt
+    fire()
+    assert save.call_count == 3
 
 
 def test_short_idle_decision_retries_then_is_saved_once(short_chat):
@@ -877,6 +897,7 @@ def test_protection_failure_never_retries_without_rules(tmp_path, monkeypatch):
 
 def test_invalid_protection_setting_keeps_the_turns(tmp_path, monkeypatch):
     hook = _load_module()
+    monkeypatch.setattr(hook.osb_env, "config_dir", lambda: tmp_path)
     monkeypatch.setenv("OBSIDIAN_IDLE_SAVE_PROTECT_TAGS", "work, *")
     monkeypatch.setenv("OBSIDIAN_ENV_FILE", str(tmp_path / "none"))
     monkeypatch.setenv("OBSIDIAN_IDLE_SAVE_MIN_CHARS", "0")
@@ -983,3 +1004,112 @@ def test_hook_scripts_parse_and_are_executable():
     assert r.returncode == 0, r.stderr
     if os.name != "nt":
         assert os.access(HOOK_SH, os.X_OK)
+
+
+@posix_only
+@pytest.mark.parametrize("host,variable", [
+    ("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID"),
+])
+def test_matching_session_end_unblocks_waiting_idle_save(box, host, variable):
+    env = box.env(STUB_NOTES="Idle")
+    for key in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(key, None)
+    env[variable] = "manual"
+    cli = [sys.executable, str(REPO_ROOT / "scripts/vault_checkpoint.py"),
+           "--vault", str(box.vault)]
+    lease = json.loads(subprocess.check_output(
+        [*cli, "begin", "--label", "obsidian-save"], env=env,
+    ))
+    box.add(*chat("WAITING"))
+
+    def emit(agent, session, event="SessionEnd"):
+        # No transcript: only the ownership check should run.
+        payload = {"session_id": session, "hook_event_name": event}
+        subprocess.run([sys.executable, str(HOOK_PY), "--agent", agent], env=env,
+                       input=json.dumps(payload), text=True, check=True, timeout=5)
+
+    with subprocess.Popen(
+        [sys.executable, str(HOOK_PY), "--fire", "--session", SID, "--token", "t",
+         "--transcript", str(box.transcript), "--vault", str(box.vault)], env=env,
+    ) as worker:
+        try:
+            emit(host, "other")
+            emit("claude" if host == "codex" else "codex", "manual")
+            emit(host, "manual", "Stop")
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker.wait(timeout=0.5)
+            assert not box.call_bodies()
+            emit(host, "manual")
+            assert worker.wait(timeout=5) == 0
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+    assert len(box.call_bodies()) == 1
+    assert (box.vault / "Idle.md").is_file()
+    assert subprocess.run([*cli, "end", lease["id"]], env=env, timeout=5).returncode == 1
+
+
+@posix_only
+def test_waiting_idle_timer_yields_to_new_reply(box):
+    env = box.env()
+    cli = [sys.executable, str(REPO_ROOT / "scripts/vault_checkpoint.py"),
+           "--vault", str(box.vault)]
+    lease = json.loads(subprocess.check_output(
+        [*cli, "begin", "--label", "obsidian-save"], env=env,
+    ))
+    box.add(*chat("EARLIER"))
+    os.utime(box.transcript, (1, 1))
+    box.state.mkdir(parents=True, exist_ok=True)
+    token = box.state / f"{SID}.token"
+    token.write_text("first")
+    timer = subprocess.Popen(
+        [sys.executable, str(HOOK_PY), "--fire", "--session", SID, "--token", "first",
+         "--transcript", str(box.transcript), "--vault", str(box.vault), "--delay", "1"],
+        env=env,
+    )
+    try:
+        time.sleep(1.6)
+        assert timer.poll() is None and not box.call_bodies()
+        box.add(*chat("LATEST"))
+        token.write_text("second")
+    finally:
+        subprocess.run([*cli, "end", lease["id"]], env=env, check=True)
+        timer.wait(timeout=10)
+    assert timer.returncode == 0 and not box.call_bodies()
+    assert not (box.state / f"{SID}.offset").exists()
+    assert box.fire().returncode == 0
+    (body,) = box.call_bodies()
+    assert "EARLIER-USER" in body and "LATEST-USER" in body
+
+
+@posix_only
+def test_manual_save_excludes_idle_writes_from_undo(box):
+    """An idle event during a real CLI checkpoint must survive undo of the manual save."""
+    env = box.env(STUB_NOTES="Idle")
+    subprocess.run(["git", "init", "-q"], cwd=box.vault, env=env, check=True)
+
+    def checkpoint(*args):
+        return json.loads(subprocess.check_output(
+            [sys.executable, str(REPO_ROOT / "scripts/vault_checkpoint.py"),
+             "--vault", str(box.vault), *args], env=env,
+        ))
+
+    box.add(*chat("OVERLAP"))
+    cp_id = checkpoint("begin", "--label", "obsidian-save")["id"]
+    (box.vault / "Manual.md").write_text("manual")
+    proc = subprocess.Popen(
+        [sys.executable, str(HOOK_PY), "--fire", "--session", SID, "--token", "t",
+         "--transcript", str(box.transcript), "--vault", str(box.vault)], env=env,
+    )
+    try:
+        time.sleep(0.6)
+        assert proc.poll() is None and not box.call_bodies()
+        assert not (box.state / f"{SID}.offset").exists()
+    finally:
+        closed = checkpoint("end", cp_id)
+        proc.wait(timeout=10)
+    assert closed["ok"] and proc.returncode == 0
+    assert len(box.call_bodies()) == 1
+    assert checkpoint("show", cp_id)["added"] == ["Manual.md"]
+    assert checkpoint("undo", cp_id, "--apply")["delete"] == ["Manual.md"]
+    assert (box.vault / "Idle.md").read_text().strip() == "saved"
