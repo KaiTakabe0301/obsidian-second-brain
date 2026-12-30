@@ -43,6 +43,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vault_writer  # noqa: E402
 from osb_env import env_value, vault_path  # noqa: E402
 
 REF_ROOT = "refs/osb/checkpoints"
@@ -217,9 +219,11 @@ def _meta(ctx: Ctx, ref: str) -> dict[str, str]:
 def begin(ctx: Ctx, label: str) -> dict:
     when = _now()
     cp_id = _new_id(ctx, when)
+    if label == "obsidian-save":
+        cp_id += "-save-" + secrets.token_hex(8)
     commit = _commit(ctx, _build_tree(ctx), _message("before", label, ctx, when))
     _git(ctx.vault, "update-ref", _ref(cp_id, "before"), commit)
-    pruned = prune(ctx, _keep_default())["pruned"]
+    pruned = prune(ctx, max(1, _keep_default()) if label == "obsidian-save" else _keep_default())["pruned"]
     return {"ok": True, "id": cp_id, "label": label, "pruned": pruned}
 
 
@@ -293,6 +297,8 @@ def _resolve_after(ctx: Ctx, cp_id: str) -> tuple[str, bool]:
     ref = _ref(cp_id, "after")
     if _ref_exists(ctx, ref):
         return ref, False
+    if "-save-" in cp_id:
+        raise CheckpointError("incomplete save: cannot attribute later writes to this checkpoint")
     return _build_tree(ctx), True
 
 
@@ -488,6 +494,24 @@ def undo(ctx: Ctx, cp_id: str, apply: bool) -> dict:
 # ---------------------------------------------------------------------------- cli
 
 
+def save_boundary(vault: Path, ctx: Ctx | None, finish: str | None) -> dict:
+    """The same lease protects non-Git vaults, even though undo is unavailable."""
+    with vault_writer.writer(vault, finish=finish) as db:
+        if finish is not None:
+            if finish.startswith("no-git-save-"):
+                return {"ok": True, "skipped": True, "id": finish}
+            if ctx is None:
+                raise CheckpointError("Git vault unavailable at end of save")
+            return end(ctx, finish)
+        if ctx is None:
+            result = {"ok": True, "skipped": True, "message": SKIP_MESSAGE,
+                      "id": "no-git-save-" + secrets.token_hex(16)}
+        else:
+            result = begin(ctx, "obsidian-save")
+        result["expires_at"] = vault_writer.reserve(db, result["id"])
+        return result
+
+
 def _emit(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
@@ -520,6 +544,17 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     raw = args.vault or vault_path()
     ctx = detect(Path(raw).expanduser()) if raw else None
+    if (args.cmd == "begin" and args.label == "obsidian-save") or (
+        args.cmd == "end" and "-save-" in args.id
+    ):
+        try:
+            if not raw or not Path(raw).expanduser().is_dir():
+                raise CheckpointError("vault directory required for obsidian-save")
+            _emit(save_boundary(Path(raw).expanduser(), ctx, getattr(args, "id", None)))
+        except (CheckpointError, vault_writer.SaveConflict, sqlite3.Error, OSError) as exc:
+            _emit({"ok": False, "error": str(exc), "id": None})
+            return 1
+        return 0
     if ctx is None:
         message = SKIP_MESSAGE if raw else "no vault configured, checkpoints skipped"
         _emit({"ok": True, "skipped": True, "message": message, "id": None})
@@ -536,11 +571,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "show":
             _emit(show(ctx, args.id))
         elif args.cmd == "undo":
-            _emit(undo(ctx, args.id, args.apply))
+            if args.apply:
+                with vault_writer.writer(ctx.vault):
+                    _emit(undo(ctx, args.id, True))
+            else:
+                _emit(undo(ctx, args.id, False))
         else:
             keep = _keep_default() if args.keep is None else max(0, args.keep)
             _emit(prune(ctx, keep))
-    except (CheckpointError, OSError) as exc:
+    except (CheckpointError, OSError, sqlite3.Error) as exc:
         _emit({"ok": False, "error": str(exc), "id": None})
         return 0 if soft else 1
     return 0
