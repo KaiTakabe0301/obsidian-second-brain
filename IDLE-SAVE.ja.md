@@ -146,3 +146,39 @@ OBSIDIAN_IDLE_SAVE_GIT_IDS=1 では、対応する実行成功記録からコミ
 Codex は exec_command_end、Gemini は toolCalls の成功記録が必要です。
 記録がない場合や手動保存をまたぐ場合、曖昧な結果の場合は省略します。
 CLI のログ形式の変更時には再検証が必要です。
+
+## 保存処理の変更を検証する（開発者向け）
+
+リポジトリのルートで `uv run pytest -q tests/test_save_lifecycle.py tests/test_save_models.py` を
+実行します。macOS と Linux では実際のフックとチェックポイントを使い、CLI は代役に置き換えます。
+モデルの利用料はかかりません。Windows ではプロセス監視を使う結合テストをスキップします。
+
+- Codex の起動時と入力時のフックを個別に通し、別プロセスの手動保存が保存元を特定できるか確認します。
+  Claude Code は親プロセスから特定します。終了通知なしで保存元を停止し、待っていた Idle Save が
+  未保存分を処理することと、未完了の手動保存を確定・取り消しできないことを確認します。
+- 両 CLI の計 6 会話に各 2 件の保存を同時に発生させ、続きを加えて計 3 回繰り返します。
+  保存が 18 回に収まり、手動保存を取り消しても各会話のノートと日報の追記が残れば合格です。
+
+### 配布前に実モデルで確認する場合
+
+以下は **1 コマンドごとに実モデルの利用量を消費します**。通常のテストや CI では実行しません。
+信頼できる作業ツリーとログイン済みの CLI を使い、利用が許可された端末とアカウントで実行してください。
+送信内容には合成会話と保存用の指示が含まれます。普段の会話や Vault は入力に使いません。
+一時ディレクトリに試験用 Vault と設定を作り、終了時に削除します。Codex はファイル認証が必要で、
+一時設定から既存の認証ファイルをリンクします。Claude Code は CLI の起動時だけ元のホームを使います。
+
+```bash
+bash scripts/build.sh --platform claude-code
+bash scripts/build.sh --portable
+uv run python -m verification.save_models --live --agent codex --model gpt-6.3-astra --case finish
+uv run python -m verification.save_models --live --agent codex --model gpt-6.3-astra --case kill
+uv run python -m verification.save_models --live --agent claude --model sonnet --case finish
+uv run python -m verification.save_models --live --agent claude --model sonnet --case kill
+```
+
+`--agent` と `--model` は試験対象の指定です。通常の Idle Save は引き続き作業中の CLI を使います。
+`finish` は手動保存の完了、`kill` は手動保存元の代役だけを強制終了するケースです。
+実モデルが担当するのは待機後の Idle Save です。各行で `PASS` が出れば、プロジェクト識別子と
+「23 分」が同じノートに残り、取り消し後の内容と重複実行時の保存位置が正しいことを確認できています。
+ビルド不一致なら再ビルドし、保存失敗ならログイン状態と利用できるモデル名を確認してください。
+再実行にも利用量がかかります。

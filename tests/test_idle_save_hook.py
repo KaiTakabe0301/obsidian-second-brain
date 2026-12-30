@@ -65,6 +65,7 @@ class Box:
             f'printf \'ARG=%s\\n\' "$@"; echo "STDIN<<<"; cat; }} > "{self.calls}/call-$n.txt"\n'
             # STUB_NOTES="a b": the save writes a.md and b.md into the vault (its cwd).
             'for note in ${STUB_NOTES:-}; do echo saved > "$note.md"; done\n'
+            'if [[ -n "${STUB_DAILY:-}" ]]; then echo "$STUB_DAILY" >> Daily.md; fi\n'
             'exit "${STUB_EXIT:-0}"\n',
             encoding="utf-8",
         )
