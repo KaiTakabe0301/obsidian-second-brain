@@ -1006,6 +1006,49 @@ def test_hook_scripts_parse_and_are_executable():
 
 
 @posix_only
+@pytest.mark.parametrize("host,variable", [
+    ("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID"),
+])
+def test_matching_session_end_unblocks_waiting_idle_save(box, host, variable):
+    env = box.env(STUB_NOTES="Idle")
+    for key in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        env.pop(key, None)
+    env[variable] = "manual"
+    cli = [sys.executable, str(REPO_ROOT / "scripts/vault_checkpoint.py"),
+           "--vault", str(box.vault)]
+    lease = json.loads(subprocess.check_output(
+        [*cli, "begin", "--label", "obsidian-save"], env=env,
+    ))
+    box.add(*chat("WAITING"))
+
+    def emit(agent, session, event="SessionEnd"):
+        # No transcript: only the ownership check should run.
+        payload = {"session_id": session, "hook_event_name": event}
+        subprocess.run([sys.executable, str(HOOK_PY), "--agent", agent], env=env,
+                       input=json.dumps(payload), text=True, check=True, timeout=5)
+
+    with subprocess.Popen(
+        [sys.executable, str(HOOK_PY), "--fire", "--session", SID, "--token", "t",
+         "--transcript", str(box.transcript), "--vault", str(box.vault)], env=env,
+    ) as worker:
+        try:
+            emit(host, "other")
+            emit("claude" if host == "codex" else "codex", "manual")
+            emit(host, "manual", "Stop")
+            with pytest.raises(subprocess.TimeoutExpired):
+                worker.wait(timeout=0.5)
+            assert not box.call_bodies()
+            emit(host, "manual")
+            assert worker.wait(timeout=5) == 0
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+    assert len(box.call_bodies()) == 1
+    assert (box.vault / "Idle.md").is_file()
+    assert subprocess.run([*cli, "end", lease["id"]], env=env, timeout=5).returncode == 1
+
+
+@posix_only
 def test_waiting_idle_timer_yields_to_new_reply(box):
     env = box.env()
     cli = [sys.executable, str(REPO_ROOT / "scripts/vault_checkpoint.py"),

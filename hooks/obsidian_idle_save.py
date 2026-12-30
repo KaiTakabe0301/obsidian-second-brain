@@ -335,6 +335,11 @@ def hook(payload: dict, host: str = "claude") -> None:
     if skip_reason(host):
         return
     event = payload.get("hook_event_name", "")
+    if host == "codex" and event in ("SessionStart", agents.PROMPT[host]):
+        session = str(payload.get("session_id") or "")
+        if SESSION_ID.fullmatch(session) and osb_env.vault_path():
+            vault_writer.remember_codex(session)
+        return
     compact = event == agents.COMPACT[host]
     if event not in (agents.REPLY[host], "SessionEnd") and not compact:
         return
@@ -342,6 +347,8 @@ def hook(payload: dict, host: str = "claude") -> None:
     if not vault or not Path(vault).is_dir():
         return
     session = str(payload.get("session_id") or "")
+    if event == "SessionEnd" and SESSION_ID.fullmatch(session):
+        vault_writer.session_ended(Path(vault), host, session)
     transcript = Path(str(payload.get("transcript_path") or ""))
     if not SESSION_ID.fullmatch(session) or not transcript.is_file():
         return
@@ -1017,6 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
                 if event in ("SessionStart", agents.PROMPT[options.agent]):
                     from memory_context import context_for
 
+                    hook(payload, options.agent)
                     brief = context_for(payload, options.agent)
                     if brief:
                         output = {"additionalContext": brief}
